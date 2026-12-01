@@ -245,6 +245,12 @@ def infra_upsert(args: dict[str, Any], session_id: str = "", task_id: str = "", 
         live_state = existing.get("live_state") or {}
         for key in ("host_ip", "tailnet_ip", "vmid", "ports", "parent_id", "systemd_unit", "managed_by", "label"):
             payload[key] = args.get(key) or existing.get(key) or live_state.get(key)
+        # Fields a sweep snapshot never carries: dropping them here silently lost
+        # the caller's pitfalls/probe/watch policy on adoption
+        # (2026-12-01: cyberfield-template-mirror adopted with pitfalls: null).
+        for key in ("pitfalls", "depends_on", "probe", "auto_heal_policy", "project_path"):
+            if args.get(key) not in (None, "", []):
+                payload[key] = args[key]
     else:
         # ``recovery_cmd`` is not accepted from the model: it names a command the
         # plugin will execute, so it belongs to the operator's registry only.

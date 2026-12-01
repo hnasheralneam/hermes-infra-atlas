@@ -235,3 +235,35 @@ def test_docker_workloads_and_model_servers_get_their_own_kind(plugin_home, regi
 
     for name in ("svc-llama-server", "svc-vllm", "svc-ollama"):
         assert by_id[name]["stratum"] == 3
+
+
+def test_body_first_ip_owned_by_another_node_is_never_inherited(plugin_home, registry):
+    """Regression (2026-12-01): an adopt without host_ip inherited 10.0.0.193
+    from prose ('cyberfield (10.0.0.193)') although servers/cyberfield.md
+    explicitly declares that address. A body-derived IP that another entry
+    owns must not become this entry's address; a unique body IP still may."""
+    (registry / "servers" / "target.md").write_text(
+        "---\nid: srv-target\nkind: server\nlabel: target\nhost_ip: 10.9.9.9\nstatus: active\n---\n\nTarget box.\n",
+        encoding="utf-8",
+    )
+    (registry / "services" / "runner.md").write_text(
+        "---\nid: svc-runner\nkind: service\nlabel: runner\nstatus: active\n---\n\n"
+        "Keeps the target (10.9.9.9) in sync; runs on 10.9.9.8.\n",
+        encoding="utf-8",
+    )
+    H.load_plugin()
+    kb = H.submodule("registry_kb")
+    nodes, _ = kb.parse_registry(registry)
+    by_id = {node["id"]: node for node in nodes}
+    assert by_id["svc-runner"]["host_ip"] == "10.9.9.8"
+    assert by_id["srv-target"]["host_ip"] == "10.9.9.9"
+
+    # and the pure case: prose mentions ONLY the foreign IP -> no address at all
+    (registry / "services" / "runner.md").write_text(
+        "---\nid: svc-runner\nkind: service\nlabel: runner\nstatus: active\n---\n\n"
+        "Keeps the target (10.9.9.9) in sync.\n",
+        encoding="utf-8",
+    )
+    nodes, _ = kb.parse_registry(registry)
+    by_id = {node["id"]: node for node in nodes}
+    assert by_id["svc-runner"]["host_ip"] is None

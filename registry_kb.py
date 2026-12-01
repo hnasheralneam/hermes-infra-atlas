@@ -113,17 +113,23 @@ _PITFALL_HEADING_RE = re.compile(r"^#{2,6}\s*(pitfalls?|gotchas?|caveats?|import
 _BOLD_RULE_RE = re.compile(r"^\s*(?:[-*]\s*)?\*\*(never|do not|don't|always|must)\b.*?\*\*", re.I)
 
 
-def _first_ip(body: str) -> Optional[str]:
+def _first_ip(body: str, skip: Optional[set[str]] = None) -> Optional[str]:
     """First usable private IPv4 in the entry head (title/table), else anywhere in the body.
 
     Network/broadcast addresses (``x.x.x.0`` / ``x.x.x.255``) are skipped: registry
     prose names subnets far more often than it names a host by such an address.
+    ``skip`` drops addresses explicitly owned by another registry entry — prose
+    mentions peers/targets/relays constantly (2026-11-23: inference-27b carried a
+    k2-primary sentence's IP; 2026-12-01: an adopt_live entry inherited the DOWN
+    mirror-target's address because it simply appeared first in the runbook).
     """
     head = "\n".join(body.splitlines()[:30])
     for candidate in (head, body):
         for match in _PRIVATE_IP_RE.finditer(candidate):
             ip = match.group(0)
             if ip.rsplit(".", 1)[-1] in {"0", "255"}:
+                continue
+            if skip and ip in skip:
                 continue
             return ip
     return None
@@ -347,6 +353,43 @@ def _infer_recovery(meta: dict[str, Any], body: str) -> tuple[Optional[str], str
     return None, policy
 
 
+_OWNED_IP_CACHE: dict[str, tuple[Any, dict[str, str]]] = {}
+
+
+def _explicitly_owned_ips(root: Path, node_id: str) -> dict[str, str]:
+    """ip -> owning node_id for every IP declared in some entry's frontmatter.
+
+    Powers the prose-IP guard in ``parse_entry``: an IP another node explicitly
+    declares is never this entry's address just because it appears first in this
+    runbook's text. Cached per registry root, keyed by (file count, newest
+    mtime) so a write invalidates it without a full rescan every parse.
+    """
+    root = Path(root)
+    try:
+        files = [p for sub in FOLDERS for p in (root / sub).glob("*.md")]
+        sig = (len(files), max((p.stat().st_mtime for p in files), default=0.0))
+    except OSError:
+        return {}
+    cached = _OWNED_IP_CACHE.get(str(root))
+    if cached and cached[0] == sig:
+        return cached[1]
+    owners: dict[str, str] = {}
+    for entry in files:
+        try:
+            meta, _raw, _body = split_frontmatter(entry.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        owner = str(meta.get("id") or "").strip()
+        if owner == node_id:
+            continue
+        for key in ("host_ip", "tailnet_ip"):
+            value = str(meta.get(key) or "").strip()
+            if value:
+                owners.setdefault(value, owner)
+    _OWNED_IP_CACHE[str(root)] = (sig, owners)
+    return owners
+
+
 def parse_entry(path: Path, root: Path, kind_hint: Optional[str] = None) -> Optional[dict[str, Any]]:
     """Parse one Markdown entry into the normalized doc-node shape (or None)."""
     try:
@@ -393,9 +436,10 @@ def parse_entry(path: Path, root: Path, kind_hint: Optional[str] = None) -> Opti
     # LAN presence): the body's first IP must not be mistaken for its address — it is
     # usually a peer/relay mentioned in prose (2026-11-23: inference-27b's auto row
     # carried 10.0.0.143:8080 from a k2-primary sentence). Explicit meta wins.
-    ip_match = meta.get("host_ip") or (
-        None if (is_project or meta.get("tailnet_ip")) else _first_ip(body)
-    )
+    ip_match = meta.get("host_ip")
+    if not ip_match and not (is_project or meta.get("tailnet_ip")):
+        owned = _explicitly_owned_ips(root, node_id)
+        ip_match = _first_ip(body, skip={ip for ip, owner in owned.items() if owner != node_id})
     tailnet_hit = None if is_project else _TAILNET_IP_RE.search(body)
     tailnet_match = meta.get("tailnet_ip") or (tailnet_hit.group(0) if tailnet_hit else None)
 

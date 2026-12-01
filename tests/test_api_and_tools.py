@@ -119,6 +119,34 @@ def test_infra_upsert_adopts_and_writes_the_kb(plugin_home, registry):
     assert "reason" in bad["error"]
 
 
+def test_adopt_live_carries_pitfalls_and_watch_policy(plugin_home, registry):
+    """Regression (2026-12-01): adopt_live silently dropped pitfalls/probe/
+    auto_heal_policy/depends_on — the sweep snapshot never carries them, so
+    only the caller's args know these fields."""
+    store = _setup(registry)
+    _seed(store, registry)
+    tools = H.submodule("atlas_tools")
+
+    result = json.loads(
+        tools.infra_upsert(
+            {
+                "node_id": "svc-shadow",
+                "action": "adopt_live",
+                "reason": "regression: fields must land",
+                "pitfalls": "Never page while the target is down.",
+                "auto_heal_policy": "off",
+                "depends_on": ["srv-shadow-host"],
+            },
+            session_id="t4b",
+        )
+    )
+    assert result["ok"] is True
+    text = (registry / "services" / "shadow.md").read_text(encoding="utf-8")
+    assert "Never page while the target is down." in text
+    assert "auto_heal_policy: \"off\"" in text or "auto_heal_policy: off" in text
+    assert "srv-shadow-host" in text
+
+
 def test_infra_upsert_refuses_a_model_supplied_recovery_cmd(plugin_home, registry):
     """``recovery_cmd`` names a command the plugin runs: operator-only."""
     _setup(registry)
