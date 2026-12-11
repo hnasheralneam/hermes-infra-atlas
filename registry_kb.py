@@ -786,6 +786,51 @@ def update_index(root: Path, node: dict[str, Any]) -> None:
     _atomic_write(path, "".join(lines[:header_index] + block + lines[insert_at:]))
 
 
+def update_index_prose_row(root: Path, registry_path: str, new_row: str) -> str:
+    """Sanctioned edit path for a node's HAND-AUTHORED prose row in INDEX.md.
+
+    ``update_index`` owns the 3-column auto-table rows; the prose tables at the
+    TOP of INDEX.md (>=5 pipes) were unreachable for agents — the write gate
+    refuses patching INDEX.md and ``update_index`` only PURGES prose rows of
+    removed nodes. This replaces exactly the one prose row carrying
+    ``registry_path``. Dream proposal 2026-12-09 [Plugin fix], approved 2026-12-11.
+
+    Returns a status string: ``"replaced"`` | ``"no prose row"`` |
+    ``"ambiguous (N rows ...)"`` | ``"invalid row"`` (the new text must be a
+    >=5-pipe table row, start with ``|`` and carry the entry path, so the row
+    stays discoverable and owned).
+    """
+    root = Path(root)
+    rel = str(registry_path or "").strip()
+    row = str(new_row or "").strip()
+    if not rel:
+        return "invalid row"
+    if not row.startswith("|") or row.count("|") < 5 or rel not in row:
+        return "invalid row"
+    text = read_index_text(root)
+    if not text:
+        return "no prose row"
+    lines = text.splitlines(keepends=True)
+    matches: list[int] = []
+    for index, line in enumerate(lines):
+        s = line.strip()
+        if (
+            s.startswith("|")
+            and s.count("|") >= 5
+            and rel in s
+            and not s.lstrip("| ").startswith("[")
+            and not s.startswith("|--")
+        ):
+            matches.append(index)
+    if not matches:
+        return "no prose row"
+    if len(matches) > 1:
+        return f"ambiguous ({len(matches)} prose rows carry the path — none touched)"
+    lines[matches[0]] = row + "\n"
+    _atomic_write(root / "INDEX.md", "".join(lines))
+    return "replaced"
+
+
 def _archive_body(root: Path, path: Path, old_body: str) -> str:
     """Save the pre-rewrite body beside the entry; return its registry-relative path.
 
@@ -811,6 +856,7 @@ def upsert_entry(
     body_append: str = "",
     create_body: str = "",
     replace_body: bool = False,
+    index_row: str = "",
 ) -> dict[str, Any]:
     """Create/merge one registry entry, refresh INDEX.md; history lands in the activity ledger.
 
@@ -818,6 +864,9 @@ def upsert_entry(
     body wholesale — the only way to shorten or restructure a runbook, which the
     default append-only rule refuses. A replace always archives the previous body
     beside the entry first, so a bad rewrite is recoverable without git.
+    ``index_row`` (optional) additionally replaces this node's hand-authored prose
+    row in INDEX.md via ``update_index_prose_row``; the disposition lands in the
+    returned dict under ``index_row``.
     """
     root = Path(root)
     raw_kind = str(node.get("kind") or "service")
@@ -932,6 +981,11 @@ def upsert_entry(
         "registry_path": str(path.relative_to(root)),
     }
     update_index(root, parsed)
+    index_row_status: Optional[str] = None
+    if str(index_row or "").strip():
+        index_row_status = update_index_prose_row(
+            root, str(parsed.get("registry_path") or ""), index_row
+        )
     action = "Rewrote entry" if replace_body else ("Created entry" if not existed else "Updated entry")
     bullets = [
         f"**Node:** `{node_id}` (`{parsed.get('registry_path')}`)",
@@ -939,6 +993,10 @@ def upsert_entry(
     ]
     if archived:
         bullets.append(f"**Previous body archived:** `{archived}`")
+    if index_row_status == "replaced":
+        bullets.append("**INDEX prose row:** replaced via the sanctioned `index_row` path")
+    elif index_row_status:
+        bullets.append(f"**INDEX prose row:** NOT replaced — {index_row_status}")
     details = []
     for key in ("host_ip", "tailnet_ip", "vmid", "ports", "managed_by", "systemd_unit", "status"):
         if meta.get(key) not in (None, "", []):
@@ -951,7 +1009,10 @@ def upsert_entry(
         bullets.append("**Source:** infra-atlas")
     prepend_change_log(root, f"{_now_est()} — [infra-atlas] {action}: {node_id}", bullets)
 
-    return {**parsed, "created": not existed, "archived_body": archived}
+    result = {**parsed, "created": not existed, "archived_body": archived}
+    if index_row_status is not None:
+        result["index_row"] = index_row_status
+    return result
 
 
 def mark_removed(root: Path, node: dict[str, Any], reason: str, session_id: str = "") -> dict[str, Any]:

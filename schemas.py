@@ -123,6 +123,18 @@ INFRA_UPSERT = {
                 "description": "Rewrite the runbook body wholesale instead of appending. The only way to shorten or restructure an entry (appends alone are refused when they would shrink it). The previous body is archived under .rewrites/ and recorded in the activity ledger.",
             },
             "status": {"type": "string", "enum": ["active", "removed"]},
+            "index_row": {
+                "type": "string",
+                "description": (
+                    "Sanctioned edit of this node's HAND-AUTHORED prose row in INDEX.md (the >=5-pipe top "
+                    "tables). Provide the FULL replacement table row; it must start with '|', carry >=5 pipes "
+                    "and include the entry's registry path. Replaces exactly one matching prose row; the "
+                    "3-column auto rows stay owned by update_index. The response reports the disposition "
+                    "(replaced / no prose row / ambiguous / invalid row). Dream proposal 2026-12-09 "
+                    "[Plugin fix], approved 2026-12-11 — before this, prose rows were only reachable via a "
+                    "one-time GO around the write gate."
+                ),
+            },
         },
         "required": ["node_id", "reason"],
     },

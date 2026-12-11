@@ -278,6 +278,7 @@ def infra_upsert(args: dict[str, Any], session_id: str = "", task_id: str = "", 
             session_id=session,
             body_append=str(args.get("markdown_body") or ""),
             replace_body=bool(args.get("replace_body")),
+            index_row=str(args.get("index_row") or ""),
         )
     except Exception as exc:  # noqa: BLE001
         return _json({"error": f"registry write failed: {exc}"})
@@ -305,7 +306,16 @@ def infra_upsert(args: dict[str, Any], session_id: str = "", task_id: str = "", 
     )
     store.record_session_read(session, node_id, "infra_upsert")
     matcher.refresh()
-    return _json({"ok": True, "action": action, "node_id": node_id, "created": result.get("created"), "entry": result.get("registry_path")})
+    out = {
+        "ok": True,
+        "action": action,
+        "node_id": node_id,
+        "created": result.get("created"),
+        "entry": result.get("registry_path"),
+    }
+    if result.get("index_row"):
+        out["index_row"] = result["index_row"]
+    return _json(out)
 
 
 def infra_bootstrap(args: dict[str, Any], session_id: str = "", task_id: str = "", **kwargs: Any) -> str:

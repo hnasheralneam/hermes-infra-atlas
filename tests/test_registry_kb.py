@@ -267,3 +267,79 @@ def test_body_first_ip_owned_by_another_node_is_never_inherited(plugin_home, reg
     nodes, _ = kb.parse_registry(registry)
     by_id = {node["id"]: node for node in nodes}
     assert by_id["svc-runner"]["host_ip"] is None
+
+
+def test_index_prose_row_replacement_via_upsert(plugin_home, registry):
+    """Dream proposal 2026-12-09 [Plugin fix], approved 2026-12-11: ``index_row``
+    is the sanctioned write path for a node's hand-authored INDEX.md prose row."""
+    H.load_plugin()
+    kb = H.submodule("registry_kb")
+    (registry / "INDEX.md").write_text(
+        "# Infrastructure index\n\n"
+        "## Active Services\n\n"
+        "| Service | Details | Notes |\n|---|---|---|\n"
+        "| Old X | `services/x.md` | serves the thing | keep warm | legacy note |\n\n"
+        "## Services\n\n| Entry | Address | Managed by |\n|---|---|---|\n\n"
+        "## Projects\n",
+        encoding="utf-8",
+    )
+    # entry_path derives the file name from the node id (svc-x -> services/x.md)
+    result = kb.upsert_entry(
+        registry,
+        {"id": "svc-x", "kind": "service", "label": "X", "host_ip": "10.0.0.9", "ports": [8080]},
+        "test: prose-row path",
+        index_row="| X (updated) | `services/x.md` | port 9090 | managed by docker | note2 |",
+    )
+    assert result["index_row"] == "replaced"
+    idx = (registry / "INDEX.md").read_text()
+    assert "X (updated)" in idx
+    assert "Old X" not in idx
+    # the 3-column auto row stays owned by update_index, untouched by the prose path
+    assert "[`X`](services/x.md)" in idx
+
+
+def test_index_prose_row_no_row_is_noop(plugin_home, registry):
+    H.load_plugin()
+    kb = H.submodule("registry_kb")
+    before = (registry / "INDEX.md").read_text()
+    result = kb.upsert_entry(
+        registry,
+        {"id": "svc-y", "kind": "service", "label": "Y"},
+        "test: no prose row",
+        index_row="| Y | `services/y.md` | extra | col | more |",
+    )
+    assert result["index_row"] == "no prose row"
+    # the replacement row was NOT applied (update_index's own auto-row insert is
+    # expected and irrelevant here)
+    assert "| Y | `services/y.md` | extra | col | more |" not in (registry / "INDEX.md").read_text()
+
+
+def test_index_prose_row_ambiguous_is_noop(plugin_home, registry):
+    H.load_plugin()
+    kb = H.submodule("registry_kb")
+    (registry / "INDEX.md").write_text(
+        "# Index\n\n"
+        "| A | `services/svc-z.md` | one | x | y |\n"
+        "| B | `services/svc-z.md` | two | x | y |\n",
+        encoding="utf-8",
+    )
+    status = kb.update_index_prose_row(
+        registry, "services/svc-z.md", "| C | `services/svc-z.md` | three | x | y |"
+    )
+    assert status.startswith("ambiguous")
+    assert "| C |" not in (registry / "INDEX.md").read_text()
+
+
+def test_index_prose_row_invalid_shapes(plugin_home, registry):
+    H.load_plugin()
+    kb = H.submodule("registry_kb")
+    (registry / "INDEX.md").write_text(
+        "# Index\n\n| A | `services/svc-w.md` | one | x | y |\n", encoding="utf-8"
+    )
+    assert kb.update_index_prose_row(registry, "services/svc-w.md",
+        "X | `services/svc-w.md` | a | b | c |") == "invalid row"          # no leading pipe
+    assert kb.update_index_prose_row(registry, "services/svc-w.md",
+        "| X | `services/svc-w.md` |") == "invalid row"                    # <5 pipes
+    assert kb.update_index_prose_row(registry, "services/svc-w.md",
+        "| X | `services/other.md` | a | b | c |") == "invalid row"        # path missing
+    assert "| X |" not in (registry / "INDEX.md").read_text()
